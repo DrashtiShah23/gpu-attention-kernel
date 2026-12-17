@@ -1,0 +1,43 @@
+"""Run attention.cu through the host emulator and compare it with PyTorch."""
+import itertools
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+from attnkernel import host
+
+# Absolute tolerance on outputs of order 1. FP16 and BF16 results are rounded once, on the final store.
+TOL = {torch.float32: 2e-6, torch.float16: 2e-3, torch.bfloat16: 1.6e-2}
+
+
+def inputs(b, h, nq, nk, d, dtype, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    return tuple(torch.randn(b, h, n, d, generator=g).to(dtype) for n in (nq, nk, nk))
+
+
+def reference(q, k, v, causal=False, q_len=None, k_len=None):
+    b, h, nq, _ = q.shape
+    nk = k.shape[2]
+    k, v = (t.repeat_interleave(h // t.shape[1], 1) for t in (k, v))
+    mask = torch.ones(b, 1, nq, nk, dtype=torch.bool)
+    if causal:
+        mask &= torch.ones(nq, nk, dtype=torch.bool).tril()
+    if k_len is not None:
+        mask &= (torch.arange(nk)[None] < k_len[:, None])[:, None, None]
+    out = F.scaled_dot_product_attention(q.double(), k.double(), v.double(), attn_mask=mask)
+    if q_len is not None:
+        out = out * (torch.arange(nq)[None] < q_len[:, None])[:, None, :, None]
+    return out
+
+
+SHAPES = [(1, 1, 1, 1), (2, 3, 31, 33), (1, 4, 64, 64), (2, 2, 100, 57), (1, 2, 129, 200)]
+CASES = list(itertools.product(SHAPES, [32, 64, 128], [torch.float32, torch.float16, torch.bfloat16], [False, True]))
+
+
+@pytest.mark.parametrize("shape,d,dtype,causal", CASES)
+def test_matches_pytorch(shape, d, dtype, causal):
+    b, h, nq, nk = shape
+    q, k, v = inputs(b, h, nq, nk, d, dtype)
+    out, _ = host.attention(q, k, v, causal=causal)
+    assert (out.double() - reference(q, k, v, causal)).abs().max() <= TOL[dtype]
