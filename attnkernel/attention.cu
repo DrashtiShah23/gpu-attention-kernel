@@ -223,3 +223,67 @@ extern "C" __global__ void merge_splits(const float* partial, ELEM* out, int spl
     st(out + (bh * max_q + q0) * HD + i, l > 0.f ? o / l : 0.f);
   }
 }
+
+// Unfused baseline: the usual three steps as three kernels, with the score matrix in global memory.
+// It uses the same tiling for the matrix multiplies, so the only difference is the fusion.
+extern "C" __global__ void unfused_scores(const ELEM* q, const ELEM* k, ELEM* scores, int heads, int max_q,
+                                          int max_k, float scale) {
+  __shared__ float sq[TQ * HD];
+  __shared__ float sk[TK * HD];
+  const int tid = threadIdx.x, nt = blockDim.x, q0 = blockIdx.x * TQ;
+  const size_t bh = blockIdx.z;
+  const int nq = max_q - q0 < TQ ? max_q - q0 : TQ;
+  for (int i = tid; i < nq * HD; i += nt) sq[i] = ld(q + (bh * max_q + q0) * HD + i) * scale;
+  __syncthreads();
+  for (int k0 = 0; k0 < max_k; k0 += TK) {
+    const int nk = max_k - k0 < TK ? max_k - k0 : TK;
+    for (int i = tid; i < nk * HD; i += nt) sk[i] = ld(k + (bh * max_k + k0) * HD + i);
+    __syncthreads();
+    for (int s = tid; s < nq * nk; s += nt) {
+      const int r = s / nk, c = s % nk;
+      float dot = 0.f;
+      for (int d = 0; d < HD; ++d) dot += sq[r * HD + d] * sk[c * HD + d];
+      st(scores + (bh * max_q + q0 + r) * max_k + k0 + c, dot);
+    }
+    __syncthreads();
+  }
+}
+
+extern "C" __global__ void unfused_softmax(ELEM* scores, int max_q, int max_k) {
+  // One thread per row.
+  const size_t row = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+  if (row >= (size_t)max_q) return;
+  ELEM* s = scores + ((size_t)blockIdx.z * max_q + row) * max_k;
+  // One pass finds the maximum and the sum together, the second writes the probabilities.
+  float m = NEG_INF, l = 0.f;
+  for (int c = 0; c < max_k; ++c) {
+    const float x = ld(s + c);
+    if (x > m) { l *= expf(m - x); m = x; }
+    l += expf(x - m);
+  }
+  for (int c = 0; c < max_k; ++c) st(s + c, expf(ld(s + c) - m) / l);
+}
+
+extern "C" __global__ void unfused_output(const ELEM* scores, const ELEM* v, ELEM* out, int max_q, int max_k) {
+  __shared__ float sv[TK * HD];
+  __shared__ float so[TQ * HD];
+  __shared__ float sp[TQ * TK];
+  const int tid = threadIdx.x, nt = blockDim.x, q0 = blockIdx.x * TQ;
+  const size_t bh = blockIdx.z;
+  const int nq = max_q - q0 < TQ ? max_q - q0 : TQ;
+  for (int i = tid; i < TQ * HD; i += nt) so[i] = 0.f;
+  __syncthreads();
+  for (int k0 = 0; k0 < max_k; k0 += TK) {
+    const int nk = max_k - k0 < TK ? max_k - k0 : TK;
+    for (int i = tid; i < nk * HD; i += nt) sv[i] = ld(v + (bh * max_k + k0) * HD + i);
+    for (int s = tid; s < nq * nk; s += nt)
+      sp[s] = ld(scores + (bh * max_q + q0 + s / nk) * max_k + k0 + s % nk);
+    __syncthreads();
+    for (int i = tid; i < nq * HD; i += nt) {
+      const int r = i / HD, d = i % HD;
+      for (int c = 0; c < nk; ++c) so[i] += sp[r * nk + c] * sv[c * HD + d];
+    }
+    __syncthreads();
+  }
+  for (int i = tid; i < nq * HD; i += nt) st(out + (bh * max_q + q0) * HD + i, so[i]);
+}
