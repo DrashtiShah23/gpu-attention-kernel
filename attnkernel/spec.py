@@ -23,3 +23,28 @@ def check_layout(q, k, k_len, pages):
     if pages.shape[0] != q.shape[0] or int(k_len.max()) > pages.shape[1] * k.shape[2]:
         raise ValueError("the page table does not cover every key")
     return int(k_len.max()), k.shape[2]
+
+
+@dataclass(frozen=True)
+class Spec:
+    dtype: torch.dtype
+    head_dim: int
+    causal: bool = False
+    tq: int = 32  # queries per block
+    tk: int = 16  # keys per shared memory tile
+    page: int = 0  # token positions per cache page, 0 for contiguous keys and values
+
+    def defines(self) -> list[str]:
+        return [f"-DELEM={DTYPES[self.dtype]}", f"-DHD={self.head_dim}", f"-DTQ={self.tq}",
+                f"-DTK={self.tk}", f"-DCAUSAL={int(self.causal)}", f"-DWARP_ROWS={int(self.warp_rows)}",
+                f"-DPAGE={self.page}"]
+
+    @property
+    def warp_rows(self) -> bool:
+        """Reduce each score row with a whole warp when there are too few rows to keep a block busy."""
+        return self.tq < 32
+
+    def shared_bytes(self) -> int:
+        """Shared memory the fused kernel needs per block. GPUs allow 48 KB without extra setup."""
+        floats = 2 * self.tq * self.head_dim + self.tk * self.head_dim + self.tq * self.tk + 3 * self.tq
+        return 4 * floats + (8 * self.tk if self.page else 0)
