@@ -31,3 +31,81 @@ static dim3 threadIdx, blockIdx, blockDim, gridDim;
 static uint64_t g_read, g_write;
 #define COUNT_READ(n) (g_read += (n))
 #define COUNT_WRITE(n) (g_write += (n))
+
+namespace host {
+constexpr size_t kStack = 64 * 1024;
+constexpr int kWarp = 32;
+enum State : char { kReady, kAtBlock, kAtWarp, kDone };
+static std::vector<ucontext_t> fibers;
+static std::vector<std::vector<char>> stacks;
+static std::vector<State> state;
+static std::vector<float> lane_value;
+static ucontext_t scheduler;
+static std::function<void()>* body;
+static int current;
+
+static void wait(State s) {
+  state[current] = s;
+  swapcontext(&fibers[current], &scheduler);
+}
+
+static void entry() {
+  (*body)();
+  wait(kDone);
+}
+
+// Frees every thread whose barrier is complete. Returns false if nothing can move.
+static bool release(int threads) {
+  bool moved = false;
+  for (int w = 0; w < threads; w += kWarp) {
+    const int end = w + kWarp < threads ? w + kWarp : threads;
+    bool all = true;
+    for (int t = w; t < end; ++t) all = all && state[t] == kAtWarp;
+    if (all) {
+      for (int t = w; t < end; ++t) state[t] = kReady;
+      moved = true;
+    }
+  }
+  if (moved) return true;
+  for (int t = 0; t < threads; ++t)
+    if (state[t] != kAtBlock) return false;
+  for (int t = 0; t < threads; ++t) state[t] = kReady;
+  return true;
+}
+
+static void launch(dim3 grid, int threads, std::function<void()> fn) {
+  fibers.resize(threads); stacks.resize(threads); state.resize(threads); lane_value.resize(threads);
+  for (auto& s : stacks) s.resize(kStack);
+  body = &fn;
+  gridDim = grid;
+  blockDim = {threads, 1, 1};
+  for (int z = 0; z < grid.z; ++z)
+    for (int y = 0; y < grid.y; ++y)
+      for (int x = 0; x < grid.x; ++x) {
+        blockIdx = {x, y, z};
+        for (int t = 0; t < threads; ++t) {
+          state[t] = kReady;
+          getcontext(&fibers[t]);
+          fibers[t].uc_stack.ss_sp = stacks[t].data();
+          fibers[t].uc_stack.ss_size = kStack;
+          fibers[t].uc_link = &scheduler;
+          makecontext(&fibers[t], entry, 0);
+        }
+        for (;;) {
+          for (int t = 0; t < threads; ++t) {
+            if (state[t] != kReady) continue;
+            current = t;
+            threadIdx = {t, 0, 0};
+            swapcontext(&scheduler, &fibers[t]);
+          }
+          int done = 0;
+          for (int t = 0; t < threads; ++t) done += state[t] == kDone;
+          if (done == threads) break;
+          if (!release(threads)) {
+            fprintf(stderr, "barrier divergence in block (%d, %d, %d): %d of %d threads finished\n", x, y, z, done, threads);
+            abort();
+          }
+        }
+      }
+}
+}  // namespace host
