@@ -127,3 +127,18 @@ def test_tile_and_block_sizes_do_not_change_the_result(tq, tk, threads):
     q, k, v = inputs(1, 2, 77, 91, 64, torch.float32)
     out, _ = host.attention(q, k, v, causal=True, tq=tq, tk=tk, threads=threads)
     assert (out.double() - reference(q, k, v, True)).abs().max() <= 2e-6
+
+
+def test_large_scores_do_not_overflow():
+    q, k, v = inputs(1, 1, 40, 40, 32, torch.float32)
+    out, _ = host.attention(q * 60, k * 60, v)
+    assert torch.isfinite(out).all()
+    assert (out.double() - reference(q * 60, k * 60, v)).abs().max() <= 1e-4
+
+
+def test_unfused_baseline_is_correct_and_moves_more_memory():
+    q, k, v = inputs(1, 2, 128, 128, 64, torch.float32)
+    slow, t_slow = host.attention(q, k, v, fused=False)
+    fast, t_fast = host.attention(q, k, v)
+    assert (slow - fast).abs().max() <= 2e-6
+    assert sum(t_fast) < sum(t_slow)
