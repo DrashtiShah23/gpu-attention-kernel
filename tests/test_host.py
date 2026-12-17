@@ -95,3 +95,22 @@ def test_paged_layout_checks_its_inputs():
         host.attention(q, k, v, pages=table)
     with pytest.raises(ValueError):
         host.attention(q, k, v, pages=table, k_len=torch.tensor([9]))
+
+
+@pytest.mark.parametrize("splits", [2, 3, 8])
+@pytest.mark.parametrize("dtype", list(TOL))
+def test_split_k_decode(dtype, splits):
+    """One query per request over a paged cache, including a cache shorter than the number of splits."""
+    q, _, _ = inputs(3, 4, 1, 1, 64, dtype)
+    _, k, v = inputs(3, 2, 1, 300, 64, dtype, seed=5)
+    kl = torch.tensor([300, 2, 129])
+    pk, pv, table = paged(k, v, kl, 16)
+    out, _ = host.attention(q, pk, pv, k_len=kl, pages=table, tq=1, tk=64, splits=splits, threads=128)
+    assert (out.double() - reference(q, k, v, k_len=kl)).abs().max() <= TOL[dtype]
+
+
+def test_split_k_with_many_queries():
+    q, k, v = inputs(2, 2, 70, 90, 32, torch.float32)
+    ql = torch.tensor([70, 11])
+    out, _ = host.attention(q, k, v, causal=True, q_len=ql, splits=3)
+    assert (out.double() - reference(q, k, v, True, ql)).abs().max() <= 2e-6
