@@ -37,3 +37,13 @@ def run(tmp_path, kernel, check=""):
 
 def test_block_barrier_waits_for_every_warp(tmp_path):
     assert run(tmp_path, UNEVEN).returncode == 0
+
+
+def test_shuffle_tree_sums_a_warp(tmp_path):
+    out = run(tmp_path, SUM, 'printf("%g", total);')
+    assert float(out.stdout) == sum(range(32))
+
+
+def test_missing_barrier_is_reported(tmp_path):
+    out = run(tmp_path, STUCK)
+    assert out.returncode != 0 and "barrier divergence" in out.stderr
