@@ -204,3 +204,22 @@ extern "C" __global__ void fused_attention(const ELEM* q, const ELEM* k, const E
     st(ob + i, (r < nq && sl[r] > 0.f) ? so[i] / sl[r] : 0.f);
   }
 }
+
+extern "C" __global__ void merge_splits(const float* partial, ELEM* out, int splits, int max_q) {
+  const size_t bh = blockIdx.z;
+  const int q0 = blockIdx.x * TQ, rows = max_q - q0 < TQ ? max_q - q0 : TQ;
+  const int stride = TQ * (HD + 2);
+  const float* p = partial + (bh * gridDim.x + blockIdx.x) * splits * stride;
+  for (int i = threadIdx.x; i < rows * HD; i += blockDim.x) {
+    const int r = i / HD;
+    float m = NEG_INF, l = 0.f, o = 0.f;
+    for (int s = 0; s < splits; ++s) m = fmaxf(m, ld_f32(p + s * stride + r));
+    for (int s = 0; s < splits; ++s) {
+      const float ms = ld_f32(p + s * stride + r);
+      const float a = ms == NEG_INF ? 0.f : expf(ms - m);
+      l += a * ld_f32(p + s * stride + TQ + r);
+      o += a * ld_f32(p + s * stride + 2 * TQ + i);
+    }
+    st(out + (bh * max_q + q0) * HD + i, l > 0.f ? o / l : 0.f);
+  }
+}
