@@ -26,3 +26,11 @@ def test_cuda_compiles(dtype, d, causal):
 @pytest.mark.parametrize("page", [0, 16])
 def test_cuda_layouts_compile(tq, page):
     assert "fused_attention" in compile_ptx(Spec(torch.bfloat16, 64, True, tq=tq, page=page))
+
+
+@pytest.mark.parametrize("dtype,d,causal", CASES)
+def test_triton_compiles(dtype, d, causal):
+    asm = pytest.importorskip("attnkernel.triton_kernel").compile_offline(dtype, d, causal)
+    assert "fused_attention" in asm["ptx"] and len(asm["cubin"]) > 0
+    uses_tensor_cores = "wgmma" in asm["ptx"] or "mma.sync" in asm["ptx"]
+    assert uses_tensor_cores == (dtype != torch.float32)

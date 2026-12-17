@@ -57,3 +57,18 @@ def fused_attention(Q, K, V, OUT, q_len, k_len, heads, kv_heads, max_q, max_k, s
 
     out = tl.where(((rows < nq) & (l > 0))[:, None], acc / tl.where(l > 0, l, 1.0)[:, None], 0.0)
     tl.store(OUT + base_q, out.to(OUT.dtype.element_ty), mask=(rows < max_q)[:, None])
+
+
+@functools.lru_cache(maxsize=None)
+def compile_offline(dtype, head_dim, causal, tq=64, tk=16, arch=90):
+    """Compile to PTX and a cubin for a given GPU architecture. Needs no GPU."""
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler.compiler import ASTSource, compile as triton_compile
+
+    ptr = "*" + NAMES[dtype]
+    signature = {"Q": ptr, "K": ptr, "V": ptr, "OUT": ptr, "q_len": "*i32", "k_len": "*i32", "heads": "i32", "kv_heads": "i32",
+                 "max_q": "i32", "max_k": "i32", "scale": "fp32", "HD": "constexpr", "TQ": "constexpr",
+                 "TK": "constexpr", "CAUSAL": "constexpr"}
+    src = ASTSource(fn=fused_attention, signature=signature,
+                    constexprs={"HD": head_dim, "TQ": tq, "TK": tk, "CAUSAL": causal})
+    return triton_compile(src, target=GPUTarget("cuda", arch, 32)).asm
