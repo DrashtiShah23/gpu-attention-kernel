@@ -50,3 +50,11 @@ def test_variable_lengths(dtype, causal):
     ql, kl = torch.tensor([70, 1, 33, 64]), torch.tensor([90, 5, 64, 31])
     out, _ = host.attention(q, k, v, causal=causal, q_len=ql, k_len=kl)
     assert (out.double() - reference(q, k, v, causal, ql, kl)).abs().max() <= TOL[dtype]
+
+
+@pytest.mark.parametrize("kv_heads", [1, 2, 4])
+def test_grouped_queries(kv_heads):
+    q, _, _ = inputs(2, 8, 40, 1, 64, torch.float32)
+    _, k, v = inputs(2, kv_heads, 1, 50, 64, torch.float32, seed=2)
+    out, _ = host.attention(q, k, v, causal=True)
+    assert (out.double() - reference(q, k, v, True)).abs().max() <= 2e-6
