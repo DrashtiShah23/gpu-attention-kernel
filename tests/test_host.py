@@ -114,3 +114,16 @@ def test_split_k_with_many_queries():
     ql = torch.tensor([70, 11])
     out, _ = host.attention(q, k, v, causal=True, q_len=ql, splits=3)
     assert (out.double() - reference(q, k, v, True, ql)).abs().max() <= 2e-6
+
+
+def test_uneven_head_groups_are_rejected():
+    q, k, v = inputs(1, 6, 4, 4, 32, torch.float32)
+    with pytest.raises(ValueError):
+        host.attention(q, k[:, :4], v[:, :4])
+
+
+@pytest.mark.parametrize("tq,tk,threads", [(16, 64, 32), (64, 16, 128), (8, 8, 64), (1, 64, 128), (4, 128, 64), (32, 8, 7)])
+def test_tile_and_block_sizes_do_not_change_the_result(tq, tk, threads):
+    q, k, v = inputs(1, 2, 77, 91, 64, torch.float32)
+    out, _ = host.attention(q, k, v, causal=True, tq=tq, tk=tk, threads=threads)
+    assert (out.double() - reference(q, k, v, True)).abs().max() <= 2e-6
