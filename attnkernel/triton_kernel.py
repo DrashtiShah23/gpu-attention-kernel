@@ -72,3 +72,17 @@ def compile_offline(dtype, head_dim, causal, tq=64, tk=16, arch=90):
     src = ASTSource(fn=fused_attention, signature=signature,
                     constexprs={"HD": head_dim, "TQ": tq, "TK": tk, "CAUSAL": causal})
     return triton_compile(src, target=GPUTarget("cuda", arch, 32)).asm
+
+
+def attention(q, k, v, *, causal=False, q_len=None, k_len=None, tq=None, tk=None):
+    """Run on CUDA tensors. NOT YET RUN on hardware; see tests/test_gpu.py."""
+    q, k, v = (t.contiguous() for t in (q, k, v))
+    b, h, nq, d = q.shape
+    kvh, nk = check_heads(q, k), k.shape[2]
+    out = torch.empty_like(q)
+    ql = torch.full((b,), nq, dtype=torch.int32, device=q.device) if q_len is None else q_len.int().to(q.device)
+    kl = torch.full((b,), nk, dtype=torch.int32, device=q.device) if k_len is None else k_len.int().to(q.device)
+    p = choose(nq, nk, d, tq, tk)
+    grid = (-(-nq // p.tq), b * h)
+    fused_attention[grid](q, k, v, out, ql, kl, h, kvh, nq, nk, d ** -0.5, HD=d, TQ=p.tq, TK=p.tk, CAUSAL=causal)
+    return out
