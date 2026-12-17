@@ -109,3 +109,20 @@ static void launch(dim3 grid, int threads, std::function<void()> fn) {
       }
 }
 }  // namespace host
+
+static inline void __syncthreads() { host::wait(host::kAtBlock); }
+
+// Reads the value that another lane of the same warp passed to the same shuffle.
+static inline float host_shuffle(float value, int source_lane) {
+  const int self = threadIdx.x, first = self - self % host::kWarp;
+  host::lane_value[self] = value;
+  host::wait(host::kAtWarp);
+  const float got = host::lane_value[first + source_lane];
+  host::wait(host::kAtWarp);  // nobody may overwrite a slot before its neighbour has read it
+  return got;
+}
+static inline float __shfl_sync(unsigned, float value, int lane) { return host_shuffle(value, lane); }
+static inline float __shfl_down_sync(unsigned, float value, int delta) {
+  const int source = threadIdx.x % host::kWarp + delta;
+  return host_shuffle(value, source < host::kWarp ? source : threadIdx.x % host::kWarp);
+}
