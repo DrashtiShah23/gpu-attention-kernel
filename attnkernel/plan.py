@@ -29,3 +29,9 @@ def plan(nq: int, nk: int, head_dim: int) -> Launch:
         return Launch(tq=_pow2(nq), tk=64, splits=splits, threads=128)
     largest = 64 if head_dim <= 64 else 32  # keeps a block under 48 KB of shared memory
     return Launch(tq=min(largest, _pow2(nq)), tk=16, splits=1, threads=128)
+
+
+def choose(nq, nk, head_dim, tq=None, tk=None, splits=None, threads=None) -> Launch:
+    """The planned launch, with any value the caller set explicitly."""
+    given = {k: v for k, v in dict(tq=tq, tk=tk, splits=splits, threads=threads).items() if v is not None}
+    return replace(plan(nq, nk, head_dim), **given)
