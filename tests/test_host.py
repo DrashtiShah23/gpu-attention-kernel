@@ -58,3 +58,40 @@ def test_grouped_queries(kv_heads):
     _, k, v = inputs(2, kv_heads, 1, 50, 64, torch.float32, seed=2)
     out, _ = host.attention(q, k, v, causal=True)
     assert (out.double() - reference(q, k, v, True)).abs().max() <= 2e-6
+
+
+def paged(k, v, k_len, page, seed=0):
+    """Scatter contiguous keys and values over randomly numbered pages of a shared pool."""
+    b, h, n, d = k.shape
+    per = -(-n // page)
+    order = torch.randperm(b * per + 3, generator=torch.Generator().manual_seed(seed))[: b * per].view(b, per)
+    pools = []
+    for t in (k, v):
+        pool = torch.full((b * per + 3, h, page, d), float("nan"), dtype=t.dtype)
+        for i in range(b):
+            for p in range(per):
+                chunk = t[i, :, p * page : min((p + 1) * page, int(k_len[i]))]
+                pool[order[i, p], :, : chunk.shape[1]] = chunk
+        pools.append(pool)
+    return (*pools, order.int())
+
+
+@pytest.mark.parametrize("page", [4, 16, 64])
+@pytest.mark.parametrize("dtype", list(TOL))
+def test_paged_cache_layout(dtype, page):
+    """Unused slots hold NaN, so reading a wrong slot cannot go unnoticed."""
+    q, _, _ = inputs(3, 4, 20, 1, 64, dtype)
+    _, k, v = inputs(3, 2, 1, 75, 64, dtype, seed=4)
+    kl = torch.tensor([75, 9, 64])
+    pk, pv, table = paged(k, v, kl, page)
+    out, _ = host.attention(q, pk, pv, k_len=kl, pages=table)
+    assert (out.double() - reference(q, k, v, k_len=kl)).abs().max() <= TOL[dtype]
+
+
+def test_paged_layout_checks_its_inputs():
+    q, k, v = inputs(1, 1, 2, 8, 32, torch.float32)
+    table = torch.zeros(1, 1, dtype=torch.int32)
+    with pytest.raises(ValueError):
+        host.attention(q, k, v, pages=table)
+    with pytest.raises(ValueError):
+        host.attention(q, k, v, pages=table, k_len=torch.tensor([9]))
