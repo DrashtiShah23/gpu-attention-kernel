@@ -34,3 +34,30 @@ def _include_dir() -> str:
     if header is None:
         raise RuntimeError("cuda_fp16.h not found. Install the CUDA toolkit or a CUDA build of PyTorch.")
     return str(Path(header).parent)
+
+
+def _check(code, what):
+    if code != 0:
+        raise RuntimeError(f"{what} failed with NVRTC error {code}")
+
+
+@functools.lru_cache(maxsize=None)
+def compile_ptx(spec: Spec, arch: str = "compute_90") -> str:
+    """Return PTX for one specialization. Results are cached per process."""
+    rtc, prog = _nvrtc(), ctypes.c_void_p()
+    _check(rtc.nvrtcCreateProgram(ctypes.byref(prog), SOURCE.read_bytes(), b"attention.cu", 0, None, None), "create")
+    opts = [f"--gpu-architecture={arch}", "--std=c++17", f"-I{_include_dir()}", *spec.defines()]
+    arr = (ctypes.c_char_p * len(opts))(*[o.encode() for o in opts])
+    status = rtc.nvrtcCompileProgram(prog, len(opts), arr)
+    if status != 0:
+        n = ctypes.c_size_t()
+        rtc.nvrtcGetProgramLogSize(prog, ctypes.byref(n))
+        log = ctypes.create_string_buffer(n.value)
+        rtc.nvrtcGetProgramLog(prog, log)
+        raise RuntimeError(log.value.decode())
+    n = ctypes.c_size_t()
+    _check(rtc.nvrtcGetPTXSize(prog, ctypes.byref(n)), "size")
+    ptx = ctypes.create_string_buffer(n.value)
+    _check(rtc.nvrtcGetPTX(prog, ptx), "get PTX")
+    rtc.nvrtcDestroyProgram(ctypes.byref(prog))
+    return ptx.value.decode()
