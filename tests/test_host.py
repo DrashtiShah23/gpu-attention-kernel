@@ -41,3 +41,12 @@ def test_matches_pytorch(shape, d, dtype, causal):
     q, k, v = inputs(b, h, nq, nk, d, dtype)
     out, _ = host.attention(q, k, v, causal=causal)
     assert (out.double() - reference(q, k, v, causal)).abs().max() <= TOL[dtype]
+
+
+@pytest.mark.parametrize("causal", [False, True])
+@pytest.mark.parametrize("dtype", list(TOL))
+def test_variable_lengths(dtype, causal):
+    q, k, v = inputs(4, 2, 70, 90, 64, dtype, seed=1)
+    ql, kl = torch.tensor([70, 1, 33, 64]), torch.tensor([90, 5, 64, 31])
+    out, _ = host.attention(q, k, v, causal=causal, q_len=ql, k_len=kl)
+    assert (out.double() - reference(q, k, v, causal, ql, kl)).abs().max() <= TOL[dtype]
