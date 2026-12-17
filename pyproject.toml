@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "attnkernel"
+version = "0.1.0"
+description = "Fused attention kernels for LLM inference in CUDA C++ and Triton"
+requires-python = ">=3.10"
+dependencies = ["torch", "numpy"]
+
+[project.optional-dependencies]
+triton = ["triton"]
+test = ["pytest"]
+
+[tool.setuptools]
+packages = ["attnkernel"]
+
+[tool.setuptools.package-data]
+attnkernel = ["*.cu", "*.h", "*.cpp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests", "bench"]
