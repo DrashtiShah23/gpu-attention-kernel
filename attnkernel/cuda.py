@@ -48,3 +48,28 @@ def _launch(fn, grid, threads, args, stream):
            else ctypes.c_uint64(0 if a is None else a.data_ptr()) for a in args]
     argv = (ctypes.c_void_p * len(raw))(*[ctypes.cast(ctypes.pointer(a), ctypes.c_void_p) for a in raw])
     _check(_driver().cuLaunchKernel(fn, *grid, threads, 1, 1, 0, stream, argv, None), "cuLaunchKernel")
+
+
+def attention(q, k, v, *, causal=False, q_len=None, k_len=None, pages=None, tq=None, tk=None, splits=None,
+              threads=None):
+    """Same contract as host.attention, on CUDA tensors. Returns the output only."""
+    q, k, v = (t.contiguous() for t in (q, k, v))
+    b, h, nq, d = q.shape
+    kvh, (nk, page) = check_heads(q, k), check_layout(q, k, k_len, pages)
+    out = torch.empty_like(q)
+    ql = torch.full((b,), nq, dtype=torch.int32, device=q.device) if q_len is None else q_len.int().to(q.device)
+    kl = torch.full((b,), nk, dtype=torch.int32, device=q.device) if k_len is None else k_len.int().to(q.device)
+    table = torch.zeros(b, 1, dtype=torch.int32) if pages is None else pages.int().contiguous()
+    table = table.to(q.device)
+    p = choose(nq, nk, d, tq, tk, splits, threads)
+    spec = Spec(q.dtype, d, causal, p.tq, p.tk, page)
+    fns, tiles = _functions(spec, q.device.index or 0), -(-nq // p.tq)
+    stream = _stream(q.device)
+    state = None
+    if p.splits > 1:
+        state = torch.empty(b * h * tiles * p.splits * p.tq * (d + 2), dtype=torch.float32, device=q.device)
+    _launch(fns["fused_attention"], (tiles, p.splits, b * h), p.threads,
+            [q, k, v, out, ql, kl, table, table.shape[1], state, h, kvh, nq, nk, d ** -0.5], stream)
+    if p.splits > 1:
+        _launch(fns["merge_splits"], (tiles, 1, b * h), p.threads, [state, out, p.splits, nq], stream)
+    return out
